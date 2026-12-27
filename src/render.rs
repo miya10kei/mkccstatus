@@ -84,7 +84,7 @@ fn model_segment(data: &Value) -> Option<Segment> {
     Some(vec![(CYAN, text)])
 }
 
-/// `Ctx 53% used (84k, cache 42m)`: the cache holds the context, so its
+/// `Ctx 53% used (84k ◷42m)`: the prompt cache holds the context, so its
 /// countdown sits next to the token count.
 fn context_segment(
     data: &Value,
@@ -100,7 +100,7 @@ fn context_segment(
         (DEFAULT, format!(" ({}", token_count(tokens))),
     ];
     if let Some(cache) = cache_span(&data["prompt_cache"], now) {
-        segment.push((DEFAULT, ", ".to_owned()));
+        segment.push((DEFAULT, " ".to_owned()));
         segment.push(cache);
     }
     segment.push((DEFAULT, ")".to_owned()));
@@ -127,12 +127,13 @@ fn limit_segments(limits: &Value, now: f64) -> Vec<Segment> {
     segments
 }
 
+/// `◷` marks time until expiry, as opposed to `↻` for time until a reset.
 fn cache_span(cache: &Value, now: f64) -> Option<Span> {
     let left = cache["expires_at"].as_f64()? - now;
     let text = if left > 0.0 {
-        format!("cache {}", duration(left))
+        format!("◷{}", duration(left))
     } else {
-        "cache COLD".to_owned()
+        "◷COLD".to_owned()
     };
     let color = if left < CACHE_WARN_SECONDS {
         YELLOW
@@ -296,11 +297,11 @@ mod tests {
     #[test]
     fn cache_countdown() {
         let cache = |left: f64| cache_span(&json!({"expires_at": NOW + left}), NOW).unwrap();
-        assert_eq!(cache(3600.0), (DEFAULT, "cache 1h".to_owned()));
-        assert_eq!(cache(300.0), (DEFAULT, "cache 5m".to_owned()));
-        assert_eq!(cache(299.0), (YELLOW, "cache 4m".to_owned()));
-        assert_eq!(cache(59.0), (YELLOW, "cache <1m".to_owned()));
-        assert_eq!(cache(0.0), (YELLOW, "cache COLD".to_owned()));
+        assert_eq!(cache(3600.0), (DEFAULT, "◷1h".to_owned()));
+        assert_eq!(cache(300.0), (DEFAULT, "◷5m".to_owned()));
+        assert_eq!(cache(299.0), (YELLOW, "◷4m".to_owned()));
+        assert_eq!(cache(59.0), (YELLOW, "◷<1m".to_owned()));
+        assert_eq!(cache(0.0), (YELLOW, "◷COLD".to_owned()));
         assert_eq!(cache_span(&json!({"expires_at": null}), NOW), None);
     }
 
@@ -322,7 +323,7 @@ mod tests {
     fn context_combines_percentage_tokens_and_cache() {
         let context = |data: &Value| Some(text(&context_segment(data, NOW, Compaction::default)?));
         let mut data = sample();
-        assert_eq!(context(&data).unwrap(), "Ctx 53% used (84k, cache 42m)");
+        assert_eq!(context(&data).unwrap(), "Ctx 53% used (84k ◷42m)");
         data["prompt_cache"] = Value::Null;
         assert_eq!(context(&data).unwrap(), "Ctx 53% used (84k)");
         assert_eq!(context(&Value::Null), None);
