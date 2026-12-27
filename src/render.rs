@@ -17,6 +17,7 @@ const YELLOW: u8 = 33;
 const BLUE: u8 = 34;
 const MAGENTA: u8 = 35;
 const CYAN: u8 = 36;
+const DEFAULT: u8 = 39;
 const GRAY: u8 = 90;
 
 /// Usage percentages from which the number turns yellow, then red.
@@ -43,12 +44,8 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
 
     let mut first = git_segments(cwd);
     first.extend(model_segment(data));
-    first.extend(context_segment(&data["context_window"], || {
-        Compaction::load(cwd)
-    }));
-
-    let mut second = limit_segments(&data["rate_limits"], now);
-    second.extend(cache_segment(&data["prompt_cache"], now));
+    first.extend(context_segment(data, now, || Compaction::load(cwd)));
+    let second = limit_segments(&data["rate_limits"], now);
 
     let width = columns.map(|c| c.saturating_sub(RESERVED_COLUMNS));
     let mut out = String::with_capacity(512);
@@ -87,14 +84,27 @@ fn model_segment(data: &Value) -> Option<Segment> {
     Some(vec![(CYAN, text)])
 }
 
-fn context_segment(window: &Value, compaction: impl FnOnce() -> Compaction) -> Option<Segment> {
+/// `Ctx 53% used (84k, cache 42m)`: the cache holds the context, so its
+/// countdown sits next to the token count.
+fn context_segment(
+    data: &Value,
+    now: f64,
+    compaction: impl FnOnce() -> Compaction,
+) -> Option<Segment> {
+    let window = &data["context_window"];
     let tokens = context::tokens(window)?;
     let percent = context::usable_percent(tokens, window, &compaction());
-    Some(vec![
+    let mut segment = vec![
         (GRAY, "Ctx ".to_owned()),
         used(percent),
-        (GRAY, format!(" ({})", token_count(tokens))),
-    ])
+        (DEFAULT, format!(" ({}", token_count(tokens))),
+    ];
+    if let Some(cache) = cache_span(&data["prompt_cache"], now) {
+        segment.push((DEFAULT, ", ".to_owned()));
+        segment.push(cache);
+    }
+    segment.push((DEFAULT, ")".to_owned()));
+    Some(segment)
 }
 
 fn limit_segments(limits: &Value, now: f64) -> Vec<Segment> {
@@ -110,26 +120,26 @@ fn limit_segments(limits: &Value, now: f64) -> Vec<Segment> {
         segment.extend(usage.map(used));
         if let Some(resets_at) = reset {
             let space = if usage.is_some() { " " } else { "" };
-            segment.push((GRAY, format!("{space}↻{}", duration(resets_at - now))));
+            segment.push((DEFAULT, format!("{space}↻{}", duration(resets_at - now))));
         }
         segments.push(segment);
     }
     segments
 }
 
-fn cache_segment(cache: &Value, now: f64) -> Option<Segment> {
+fn cache_span(cache: &Value, now: f64) -> Option<Span> {
     let left = cache["expires_at"].as_f64()? - now;
     let text = if left > 0.0 {
-        format!("Cache {} left", duration(left))
+        format!("cache {}", duration(left))
     } else {
-        "Cache COLD".to_owned()
+        "cache COLD".to_owned()
     };
     let color = if left < CACHE_WARN_SECONDS {
         YELLOW
     } else {
-        GRAY
+        DEFAULT
     };
-    Some(vec![(color, text)])
+    Some((color, text))
 }
 
 fn used(percent: f64) -> Span {
@@ -263,7 +273,7 @@ mod tests {
         let out = plain(&status_line(&sample(), NOW, None));
         assert_eq!(
             out.lines().nth(1),
-            Some("5h 24% used ↻2h30m | 7d 41% used ↻3d11h | Cache 42m left")
+            Some("5h 24% used ↻2h30m | 7d 41% used ↻3d11h")
         );
     }
 
@@ -285,13 +295,13 @@ mod tests {
 
     #[test]
     fn cache_countdown() {
-        let cache = |left: f64| cache_segment(&json!({"expires_at": NOW + left}), NOW).unwrap();
-        assert_eq!(cache(3600.0), [(GRAY, "Cache 1h left".to_owned())]);
-        assert_eq!(cache(300.0), [(GRAY, "Cache 5m left".to_owned())]);
-        assert_eq!(cache(299.0), [(YELLOW, "Cache 4m left".to_owned())]);
-        assert_eq!(cache(59.0), [(YELLOW, "Cache <1m left".to_owned())]);
-        assert_eq!(cache(0.0), [(YELLOW, "Cache COLD".to_owned())]);
-        assert_eq!(cache_segment(&json!({"expires_at": null}), NOW), None);
+        let cache = |left: f64| cache_span(&json!({"expires_at": NOW + left}), NOW).unwrap();
+        assert_eq!(cache(3600.0), (DEFAULT, "cache 1h".to_owned()));
+        assert_eq!(cache(300.0), (DEFAULT, "cache 5m".to_owned()));
+        assert_eq!(cache(299.0), (YELLOW, "cache 4m".to_owned()));
+        assert_eq!(cache(59.0), (YELLOW, "cache <1m".to_owned()));
+        assert_eq!(cache(0.0), (YELLOW, "cache COLD".to_owned()));
+        assert_eq!(cache_span(&json!({"expires_at": null}), NOW), None);
     }
 
     #[test]
@@ -309,10 +319,13 @@ mod tests {
     }
 
     #[test]
-    fn context_combines_percentage_and_tokens() {
-        let segment = context_segment(&sample()["context_window"], Compaction::default);
-        assert_eq!(text(&segment.unwrap()), "Ctx 53% used (84k)");
-        assert_eq!(context_segment(&Value::Null, Compaction::default), None);
+    fn context_combines_percentage_tokens_and_cache() {
+        let context = |data: &Value| Some(text(&context_segment(data, NOW, Compaction::default)?));
+        let mut data = sample();
+        assert_eq!(context(&data).unwrap(), "Ctx 53% used (84k, cache 42m)");
+        data["prompt_cache"] = Value::Null;
+        assert_eq!(context(&data).unwrap(), "Ctx 53% used (84k)");
+        assert_eq!(context(&Value::Null), None);
     }
 
     #[test]
