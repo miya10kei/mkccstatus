@@ -8,7 +8,7 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
 use crate::context::{self, Compaction};
-use crate::git;
+use crate::git::{self, GitInfo};
 
 // Terminal 16-color foregrounds, so the line follows the user's theme.
 const RED: u8 = 31;
@@ -28,6 +28,8 @@ const CACHE_WARN_SECONDS: f64 = 300.0;
 
 const SEPARATOR: &str = " | ";
 const ELLIPSIS: &str = "...";
+/// Branch and worktree names are never shortened below this many columns.
+const MIN_NAME_WIDTH: usize = 8;
 /// Columns left free for the padding Claude Code draws around the line.
 const RESERVED_COLUMNS: usize = 5;
 
@@ -42,12 +44,24 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
         .unwrap_or(".");
     let cwd = Path::new(cwd);
 
-    let mut first = git_segments(cwd);
-    first.extend(model_segment(data));
-    first.extend(context_segment(data, now, || Compaction::load(cwd)));
+    let width = columns.map(|c| c.saturating_sub(RESERVED_COLUMNS));
+
+    let mut git = git::read(cwd);
+    let mut rest = Vec::with_capacity(2);
+    rest.extend(model_segment(data));
+    rest.extend(context_segment(data, now, || Compaction::load(cwd)));
+    let mut first = git_segments(git.as_ref());
+    first.extend(rest.iter().cloned());
+    // Names give way first, so the numbers on the right stay visible.
+    if let (Some(git), Some(width)) = (&mut git, width)
+        && line_width(&first) > width
+    {
+        shorten_names(git, line_width(&first) - width);
+        first = git_segments(Some(git));
+        first.extend(rest);
+    }
     let second = limit_segments(&data["rate_limits"], now);
 
-    let width = columns.map(|c| c.saturating_sub(RESERVED_COLUMNS));
     let mut out = String::with_capacity(512);
     for line in [first, second] {
         if !line.is_empty() {
@@ -57,16 +71,46 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
     out
 }
 
-fn git_segments(cwd: &Path) -> Vec<Segment> {
-    let Some(info) = git::read(cwd) else {
+fn git_segments(info: Option<&GitInfo>) -> Vec<Segment> {
+    let Some(info) = info else {
         return vec![vec![(MAGENTA, "⎇ no git".to_owned())]];
     };
     let mut segments = Vec::with_capacity(5);
-    if let Some(worktree) = info.worktree {
+    if let Some(worktree) = &info.worktree {
         segments.push(vec![(BLUE, format!("\u{16830} {worktree}"))]);
     }
     segments.push(vec![(MAGENTA, format!("⎇ {}", info.branch))]);
     segments
+}
+
+/// Removes `excess` columns from the names, longest first.
+fn shorten_names(info: &mut GitInfo, excess: usize) {
+    let mut names: Vec<_> = info.worktree.iter_mut().collect();
+    names.push(&mut info.branch);
+    let widths: Vec<_> = names.iter().map(|name| text_width(name)).collect();
+    let target = widths.iter().sum::<usize>().saturating_sub(excess);
+    let longest = widths.iter().copied().max().unwrap_or(0);
+    let limit = (MIN_NAME_WIDTH..longest)
+        .rev()
+        .find(|limit| widths.iter().map(|w| w.min(limit)).sum::<usize>() <= target)
+        .unwrap_or(MIN_NAME_WIDTH);
+    for name in names {
+        shorten(name, limit);
+    }
+}
+
+/// Cuts `name` to at most `limit` columns, ending in `…`.
+fn shorten(name: &mut String, limit: usize) {
+    if text_width(name) <= limit {
+        return;
+    }
+    let mut width = 1; // the ellipsis
+    let cut = name.char_indices().find_map(|(i, c)| {
+        width += c.width().unwrap_or(0);
+        (width > limit).then_some(i)
+    });
+    name.truncate(cut.unwrap_or(name.len()));
+    name.push('…');
 }
 
 fn model_segment(data: &Value) -> Option<Segment> {
@@ -184,17 +228,19 @@ fn duration(seconds: f64) -> String {
     out
 }
 
+fn text_width(text: &str) -> usize {
+    text.chars().filter_map(char::width).sum()
+}
+
+fn line_width(segments: &[Segment]) -> usize {
+    let text: usize = segments.iter().flatten().map(|(_, s)| text_width(s)).sum();
+    text + SEPARATOR.len() * segments.len().saturating_sub(1)
+}
+
 fn write_line(out: &mut String, segments: &[Segment], width: Option<usize>) {
-    let text_width = |s: &str| s.chars().filter_map(char::width).sum::<usize>();
-    let total = segments
-        .iter()
-        .flatten()
-        .map(|(_, s)| text_width(s))
-        .sum::<usize>()
-        + SEPARATOR.len() * (segments.len() - 1);
     // Columns left for text when the line has to be cut, or `None` if it fits.
     let mut budget = match width {
-        Some(width) if total > width => Some(width.saturating_sub(ELLIPSIS.len())),
+        Some(width) if line_width(segments) > width => Some(width.saturating_sub(ELLIPSIS.len())),
         _ => None,
     };
 
@@ -372,5 +418,32 @@ mod tests {
         assert_eq!(cut(15), "日本語 | abcdef\n");
         assert_eq!(cut(14), "日本語 | ab...\n");
         assert_eq!(cut(6), "日...\n");
+    }
+
+    #[test]
+    fn long_names_shrink_only_as_needed() {
+        let shrink = |worktree: Option<&str>, branch: &str, excess| {
+            let mut info = GitInfo {
+                worktree: worktree.map(str::to_owned),
+                branch: branch.to_owned(),
+            };
+            shorten_names(&mut info, excess);
+            (info.worktree.unwrap_or_default(), info.branch)
+        };
+        let names = |worktree: &str, branch: &str| (worktree.to_owned(), branch.to_owned());
+        assert_eq!(shrink(None, "feature/login", 3), names("", "feature/l…"));
+        // Wide characters are never split.
+        assert_eq!(shrink(None, "日本語ブランチ", 4), names("", "日本語ブ…"));
+        // The longer name gives way first, then both evenly.
+        assert_eq!(
+            shrink(Some("login"), "feature/login", 3),
+            names("login", "feature/l…")
+        );
+        assert_eq!(
+            shrink(Some("feature-login"), "feature/login", 6),
+            names("feature-l…", "feature/l…")
+        );
+        assert_eq!(shrink(None, "feature/login", 99), names("", "feature…"));
+        assert_eq!(shrink(None, "main", 99), names("", "main"));
     }
 }
