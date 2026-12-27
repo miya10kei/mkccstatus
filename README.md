@@ -29,9 +29,20 @@ Claude Codeから値が渡されない項目は表示しません。`◷`にはC
 
 ## インストール
 
-```sh
-cargo install --git https://github.com/miya10kei/mkccstatus
+[mise](https://mise.jdx.dev/)の設定に追加して、`mise install`を実行します。Linux（x64、arm64）とmacOS（Apple Silicon、Intel）のビルド済みバイナリが入ります。
+
+```toml
+[tools]
+"github:miya10kei/mkccstatus" = "latest"
 ```
+
+`minimum_release_age`を設定している場合、公開から日が浅い版は入りません。すぐに入れるには、このツールだけ対象から外します。
+
+```toml
+"github:miya10kei/mkccstatus" = { version = "latest", minimum_release_age = "0d" }
+```
+
+Rustがあれば、`cargo install --git https://github.com/miya10kei/mkccstatus`でも入ります。
 
 `~/.claude/settings.json`に設定します。
 
@@ -39,11 +50,13 @@ cargo install --git https://github.com/miya10kei/mkccstatus
 {
   "statusLine": {
     "type": "command",
-    "command": "~/.cargo/bin/mkccstatus",
+    "command": "~/.local/share/mise/installs/github-miya10kei-mkccstatus/latest/mkccstatus",
     "refreshInterval": 10
   }
 }
 ```
+
+miseのshim（`~/.local/share/mise/shims/mkccstatus`）でも動きますが、実行のたびにmiseが起動します。手元の計測では、直接指定が0.5ms、0.6MBなのに対し、shim経由は11ms、34MBでした。
 
 ## 軽さのための方針
 
@@ -52,3 +65,7 @@ cargo install --git https://github.com/miya10kei/mkccstatus
 - 表示項目と色は固定です。変えるときは`src/render.rs`を編集します。
 
 コンテキスト使用率の計算では、Claude Codeの設定ファイルから`autoCompactEnabled`と`autoCompactWindow`だけを参照します。
+
+## リリース
+
+`Cargo.toml`の`version`を上げて`main`にマージすると、GitHub Actionsがビルドしてリリースを公開します。
