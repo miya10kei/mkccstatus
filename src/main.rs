@@ -3,14 +3,40 @@ mod git;
 mod render;
 
 use std::io::{self, Read, Write};
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-fn main() {
+const VERSION: &str = concat!("mkccstatus ", env!("CARGO_PKG_VERSION"));
+const HELP: &str = "\
+A lightweight status line for Claude Code.
+
+Reads the session JSON from stdin and prints one line. Set it as the
+statusLine command in Claude Code's settings.json.
+
+Usage: mkccstatus [OPTIONS]
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version";
+
+fn main() -> ExitCode {
+    // Without this check, a run by hand would sit waiting for stdin.
+    if let Some(arg) = std::env::args_os().nth(1) {
+        return match arg.to_str() {
+            Some("-V" | "--version") => print(VERSION),
+            Some("-h" | "--help") => print(HELP),
+            _ => {
+                eprintln!("mkccstatus: unknown argument {arg:?}, see --help");
+                ExitCode::from(2)
+            }
+        };
+    }
+
     let mut input = Vec::with_capacity(8 * 1024);
     if io::stdin().read_to_end(&mut input).is_err() {
-        return;
+        return ExitCode::FAILURE;
     }
     // Unreadable input is treated as an empty object: a status line should
     // degrade to fewer segments, never to an error message in the UI.
@@ -26,4 +52,11 @@ fn main() {
     let output = render::status_line(&data, now, columns);
     // Claude Code cancels in-flight runs, so a closed pipe is expected.
     let _ = io::stdout().write_all(output.as_bytes());
+    ExitCode::SUCCESS
+}
+
+fn print(text: &str) -> ExitCode {
+    // Unlike println!, this does not panic on a closed pipe.
+    let _ = writeln!(io::stdout(), "{text}");
+    ExitCode::SUCCESS
 }
