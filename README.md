@@ -3,7 +3,7 @@
 [ccstatusline](https://github.com/sirmalloc/ccstatusline)へのオマージュとして作った、軽量なClaude Code用ステータスラインです。
 
 ```
-𖠰 main | ⎇ main | Model: Opus 5.6 (high) | Ctx(u) Used: 52.6% | Ctx: 84.2k
+𖠰 main | ⎇ main | Opus 5.6 (high) | Ctx(u) Used: 52.6% | Ctx: 84.2k
 5h: 23.5% | Reset: 2hr 30m | Weekly: 41.2% | Weekly Reset: 3d 11hr 20m | Cache: 42m
 ```
 
@@ -13,7 +13,7 @@
 | - | - |
 | `𖠰` | gitワークツリー名（メインは`main`） |
 | `⎇` | gitブランチ名（detached HEADは短縮SHA） |
-| `Model` | モデル名とeffortレベル |
+| `Opus 5.6 (high)` | モデル名とeffortレベル |
 | `Ctx(u) Used` | 自動コンパクトまでに使える量に対するコンテキスト使用率 |
 | `Ctx` | コンテキストのトークン数 |
 | `5h` / `Reset` | 5時間枠の使用率とリセットまでの時間 |

@@ -70,7 +70,7 @@ fn model_segment(data: &Value) -> Option<Segment> {
         Some(i) if name.ends_with(')') => name[..i].trim_end(),
         _ => name,
     };
-    let mut text = format!("Model: {name}");
+    let mut text = name.to_owned();
     if let Some(level) = data["effort"]["level"].as_str() {
         let _ = write!(text, " ({level})");
     }
@@ -248,9 +248,9 @@ mod tests {
     #[test]
     fn model_with_and_without_effort() {
         let mut data = sample();
-        assert_eq!(model_segment(&data).unwrap().1, "Model: Opus 5.6 (high)");
+        assert_eq!(model_segment(&data).unwrap().1, "Opus 5.6 (high)");
         data.as_object_mut().unwrap().remove("effort");
-        assert_eq!(model_segment(&data).unwrap().1, "Model: Opus 5.6");
+        assert_eq!(model_segment(&data).unwrap().1, "Opus 5.6");
     }
 
     #[test]
