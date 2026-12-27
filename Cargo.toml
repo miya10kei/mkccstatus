@@ -1,6 +1,6 @@
 [package]
 name = "mkccstatus"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A lightweight status line for Claude Code"
 repository = "https://github.com/miya10kei/mkccstatus"

@@ -47,27 +47,23 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
     let width = columns.map(|c| c.saturating_sub(RESERVED_COLUMNS));
 
     let mut git = git::read(cwd);
-    let mut rest = Vec::with_capacity(2);
+    let mut rest = Vec::with_capacity(4);
     rest.extend(model_segment(data));
     rest.extend(context_segment(data, now, || Compaction::load(cwd)));
-    let mut first = git_segments(git.as_ref());
-    first.extend(rest.iter().cloned());
+    rest.extend(limit_segments(&data["rate_limits"], now));
+    let mut line = git_segments(git.as_ref());
+    line.extend(rest.iter().cloned());
     // Names give way first, so the numbers on the right stay visible.
     if let (Some(git), Some(width)) = (&mut git, width)
-        && line_width(&first) > width
+        && line_width(&line) > width
     {
-        shorten_names(git, line_width(&first) - width);
-        first = git_segments(Some(git));
-        first.extend(rest);
+        shorten_names(git, line_width(&line) - width);
+        line = git_segments(Some(git));
+        line.extend(rest);
     }
-    let second = limit_segments(&data["rate_limits"], now);
 
     let mut out = String::with_capacity(512);
-    for line in [first, second] {
-        if !line.is_empty() {
-            write_line(&mut out, &line, width);
-        }
-    }
+    write_line(&mut out, &line, width);
     out
 }
 
@@ -316,11 +312,11 @@ mod tests {
     }
 
     #[test]
-    fn usage_line() {
-        let out = plain(&status_line(&sample(), NOW, None));
+    fn everything_fits_on_one_line() {
         assert_eq!(
-            out.lines().nth(1),
-            Some("5h 24% used ↻2h30m | 7d 41% used ↻3d11h")
+            plain(&status_line(&sample(), NOW, None)),
+            "⎇ no git | Opus 5.6 (high) | Ctx 53% used (84k ◷42m) \
+             | 5h 24% used ↻2h30m | 7d 41% used ↻3d11h\n"
         );
     }
 
