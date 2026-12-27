@@ -10,21 +10,29 @@ use unicode_width::UnicodeWidthChar;
 use crate::context::{self, Compaction};
 use crate::git;
 
-// 256-color palette indexes.
-const BLUE: u8 = 26;
-const CYAN: u8 = 30;
-const GRAY: u8 = 59;
-const BRIGHT_CYAN: u8 = 80;
-const MAGENTA: u8 = 96;
-const BRIGHT_BLUE: u8 = 111;
-const BRIGHT_MAGENTA: u8 = 140;
+// Terminal 16-color foregrounds, so the line follows the user's theme.
+const RED: u8 = 31;
+const GREEN: u8 = 32;
+const YELLOW: u8 = 33;
+const BLUE: u8 = 34;
+const MAGENTA: u8 = 35;
+const CYAN: u8 = 36;
+const GRAY: u8 = 90;
+
+/// Usage percentages from which the number turns yellow, then red.
+const WARN_PERCENT: f64 = 70.0;
+const ALERT_PERCENT: f64 = 90.0;
+/// The cache countdown turns yellow below this many seconds.
+const CACHE_WARN_SECONDS: f64 = 300.0;
 
 const SEPARATOR: &str = " | ";
 const ELLIPSIS: &str = "...";
 /// Columns left free for the padding Claude Code draws around the line.
 const RESERVED_COLUMNS: usize = 5;
 
-type Segment = (u8, String);
+type Span = (u8, String);
+/// Spans drawn without a separator between them.
+type Segment = Vec<Span>;
 
 pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
     let cwd = [&data["cwd"], &data["workspace"]["current_dir"]]
@@ -54,13 +62,13 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
 
 fn git_segments(cwd: &Path) -> Vec<Segment> {
     let Some(info) = git::read(cwd) else {
-        return vec![(MAGENTA, "⎇ no git".to_owned())];
+        return vec![vec![(MAGENTA, "⎇ no git".to_owned())]];
     };
     let mut segments = Vec::with_capacity(5);
     if let Some(worktree) = info.worktree {
-        segments.push((BLUE, format!("\u{16830} {worktree}")));
+        segments.push(vec![(BLUE, format!("\u{16830} {worktree}"))]);
     }
-    segments.push((MAGENTA, format!("⎇ {}", info.branch)));
+    segments.push(vec![(MAGENTA, format!("⎇ {}", info.branch))]);
     segments
 }
 
@@ -76,34 +84,35 @@ fn model_segment(data: &Value) -> Option<Segment> {
     if let Some(level) = data["effort"]["level"].as_str() {
         let _ = write!(text, " ({level})");
     }
-    Some((CYAN, text))
+    Some(vec![(CYAN, text)])
 }
 
 fn context_segment(window: &Value, compaction: impl FnOnce() -> Compaction) -> Option<Segment> {
     let tokens = context::tokens(window)?;
     let percent = context::usable_percent(tokens, window, &compaction());
-    let text = format!("Ctx {} ({})", used(percent), token_count(tokens));
-    Some((CYAN, text))
+    Some(vec![
+        (GRAY, "Ctx ".to_owned()),
+        used(percent),
+        (GRAY, format!(" ({})", token_count(tokens))),
+    ])
 }
 
 fn limit_segments(limits: &Value, now: f64) -> Vec<Segment> {
-    let windows = [
-        ("five_hour", "5h", BRIGHT_MAGENTA),
-        ("seven_day", "7d", BRIGHT_BLUE),
-    ];
     let mut segments = Vec::with_capacity(3);
-    for (key, label, color) in windows {
+    for (key, label) in [("five_hour", "5h "), ("seven_day", "7d ")] {
         let window = &limits[key];
-        let mut text = label.to_owned();
-        if let Some(percent) = window["used_percentage"].as_f64() {
-            let _ = write!(text, " {}", used(percent));
+        let usage = window["used_percentage"].as_f64();
+        let reset = window["resets_at"].as_f64();
+        if usage.is_none() && reset.is_none() {
+            continue;
         }
-        if let Some(resets_at) = window["resets_at"].as_f64() {
-            let _ = write!(text, " ↻{}", duration(resets_at - now));
+        let mut segment = vec![(GRAY, label.to_owned())];
+        segment.extend(usage.map(used));
+        if let Some(resets_at) = reset {
+            let space = if usage.is_some() { " " } else { "" };
+            segment.push((GRAY, format!("{space}↻{}", duration(resets_at - now))));
         }
-        if text != label {
-            segments.push((color, text));
-        }
+        segments.push(segment);
     }
     segments
 }
@@ -115,11 +124,25 @@ fn cache_segment(cache: &Value, now: f64) -> Option<Segment> {
     } else {
         "Cache COLD".to_owned()
     };
-    Some((BRIGHT_CYAN, text))
+    let color = if left < CACHE_WARN_SECONDS {
+        YELLOW
+    } else {
+        GRAY
+    };
+    Some(vec![(color, text)])
 }
 
-fn used(percent: f64) -> String {
-    format!("{}% used", percent.clamp(0.0, 100.0).round())
+fn used(percent: f64) -> Span {
+    // Round first, so the color always agrees with the number shown.
+    let percent = percent.clamp(0.0, 100.0).round();
+    let color = if percent >= ALERT_PERCENT {
+        RED
+    } else if percent >= WARN_PERCENT {
+        YELLOW
+    } else {
+        GREEN
+    };
+    (color, format!("{percent}% used"))
 }
 
 fn token_count(tokens: f64) -> String {
@@ -152,7 +175,11 @@ fn duration(seconds: f64) -> String {
 
 fn write_line(out: &mut String, segments: &[Segment], width: Option<usize>) {
     let text_width = |s: &str| s.chars().filter_map(char::width).sum::<usize>();
-    let total = segments.iter().map(|(_, s)| text_width(s)).sum::<usize>()
+    let total = segments
+        .iter()
+        .flatten()
+        .map(|(_, s)| text_width(s))
+        .sum::<usize>()
         + SEPARATOR.len() * (segments.len() - 1);
     // Columns left for text when the line has to be cut, or `None` if it fits.
     let mut budget = match width {
@@ -161,10 +188,13 @@ fn write_line(out: &mut String, segments: &[Segment], width: Option<usize>) {
     };
 
     out.push_str("\x1b[0m");
-    'line: for (i, (color, text)) in segments.iter().enumerate() {
+    'line: for (i, segment) in segments.iter().enumerate() {
         let separator = (i > 0).then_some((GRAY, SEPARATOR));
-        for (color, text) in separator.into_iter().chain([(*color, text.as_str())]) {
-            let _ = write!(out, "\x1b[38;5;{color}m");
+        for (color, text) in separator
+            .into_iter()
+            .chain(segment.iter().map(|(color, text)| (*color, text.as_str())))
+        {
+            let _ = write!(out, "\x1b[{color}m");
             for c in text.chars().filter(|c| !c.is_control()) {
                 if let Some(left) = &mut budget {
                     let char_width = c.width().unwrap_or(0);
@@ -207,6 +237,10 @@ mod tests {
         out
     }
 
+    fn text(segment: &Segment) -> String {
+        segment.iter().map(|(_, text)| text.as_str()).collect()
+    }
+
     fn sample() -> Value {
         json!({
             "cwd": "/nonexistent-mkccstatus",
@@ -236,9 +270,9 @@ mod tests {
     #[test]
     fn model_with_and_without_effort() {
         let mut data = sample();
-        assert_eq!(model_segment(&data).unwrap().1, "Opus 5.6 (high)");
+        assert_eq!(text(&model_segment(&data).unwrap()), "Opus 5.6 (high)");
         data.as_object_mut().unwrap().remove("effort");
-        assert_eq!(model_segment(&data).unwrap().1, "Opus 5.6");
+        assert_eq!(text(&model_segment(&data).unwrap()), "Opus 5.6");
     }
 
     #[test]
@@ -251,21 +285,33 @@ mod tests {
 
     #[test]
     fn cache_countdown() {
-        let text = |left: f64| {
-            cache_segment(&json!({"expires_at": NOW + left}), NOW)
-                .unwrap()
-                .1
-        };
-        assert_eq!(text(3600.0), "Cache 1h left");
-        assert_eq!(text(59.0), "Cache <1m left");
-        assert_eq!(text(0.0), "Cache COLD");
+        let cache = |left: f64| cache_segment(&json!({"expires_at": NOW + left}), NOW).unwrap();
+        assert_eq!(cache(3600.0), [(GRAY, "Cache 1h left".to_owned())]);
+        assert_eq!(cache(300.0), [(GRAY, "Cache 5m left".to_owned())]);
+        assert_eq!(cache(299.0), [(YELLOW, "Cache 4m left".to_owned())]);
+        assert_eq!(cache(59.0), [(YELLOW, "Cache <1m left".to_owned())]);
+        assert_eq!(cache(0.0), [(YELLOW, "Cache COLD".to_owned())]);
         assert_eq!(cache_segment(&json!({"expires_at": null}), NOW), None);
+    }
+
+    #[test]
+    fn usage_color_follows_the_number_shown() {
+        for (percent, color, shown) in [
+            (0.0, GREEN, "0% used"),
+            (69.4, GREEN, "69% used"),
+            (69.5, YELLOW, "70% used"),
+            (89.4, YELLOW, "89% used"),
+            (90.0, RED, "90% used"),
+            (120.0, RED, "100% used"),
+        ] {
+            assert_eq!(used(percent), (color, shown.to_owned()));
+        }
     }
 
     #[test]
     fn context_combines_percentage_and_tokens() {
         let segment = context_segment(&sample()["context_window"], Compaction::default);
-        assert_eq!(segment.unwrap().1, "Ctx 53% used (84k)");
+        assert_eq!(text(&segment.unwrap()), "Ctx 53% used (84k)");
         assert_eq!(context_segment(&Value::Null, Compaction::default), None);
     }
 
@@ -275,10 +321,7 @@ mod tests {
             "five_hour": {"used_percentage": 10},
             "seven_day": {"resets_at": NOW + 60.0}
         });
-        let texts: Vec<_> = limit_segments(&limits, NOW)
-            .into_iter()
-            .map(|s| s.1)
-            .collect();
+        let texts: Vec<_> = limit_segments(&limits, NOW).iter().map(text).collect();
         assert_eq!(texts, ["5h 10% used", "7d ↻1m"]);
     }
 
@@ -303,7 +346,10 @@ mod tests {
 
     #[test]
     fn long_lines_are_cut_to_the_terminal() {
-        let segments = [(BLUE, "日本語".to_owned()), (CYAN, "abcdef".to_owned())];
+        let segments = [
+            vec![(BLUE, "日本語".to_owned())],
+            vec![(GRAY, "abc".to_owned()), (CYAN, "def".to_owned())],
+        ];
         let cut = |width| {
             let mut out = String::new();
             write_line(&mut out, &segments, Some(width));
