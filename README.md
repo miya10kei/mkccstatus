@@ -3,22 +3,23 @@
 [ccstatusline](https://github.com/sirmalloc/ccstatusline)へのオマージュとして作った、軽量なClaude Code用ステータスラインです。
 
 ```
-𖠰 main | ⎇ main | Opus 5.6 (high) | Ctx(u) Used: 52.6% | Ctx: 84.2k
-5h: 23.5% | Reset: 2hr 30m | Weekly: 41.2% | Weekly Reset: 3d 11hr 20m | Cache: 42m
+⎇ main | Opus 5.6 (high) | Ctx 53% used (84k)
+5h 23% used ↻2h30m | 7d 41% used ↻3d11h | Cache 42m left
 ```
 
 ## 表示項目
 
+％は消費した割合、時間は残り時間です。
+
 | 表示 | 内容 |
 | - | - |
-| `𖠰` | gitワークツリー名（メインは`main`） |
-| `⎇` | gitブランチ名（detached HEADは短縮SHA） |
+| `𖠰 name` | gitワークツリー名（`git worktree add`で作ったワークツリーにいるときだけ） |
+| `⎇ main` | gitブランチ名（detached HEADは短縮SHA） |
 | `Opus 5.6 (high)` | モデル名とeffortレベル |
-| `Ctx(u) Used` | 自動コンパクトまでに使える量に対するコンテキスト使用率 |
-| `Ctx` | コンテキストのトークン数 |
-| `5h` / `Reset` | 5時間枠の使用率とリセットまでの時間 |
-| `Weekly` / `Weekly Reset` | 週間枠の使用率とリセットまでの時間 |
-| `Cache` | プロンプトキャッシュの残り時間（切れると`COLD`） |
+| `Ctx 53% used (84k)` | 自動コンパクトまでに使える量に対する使用率と、トークン数 |
+| `5h 23% used ↻2h30m` | 5時間枠の使用率と、リセットまでの時間 |
+| `7d 41% used ↻3d11h` | 週間枠の使用率と、リセットまでの時間 |
+| `Cache 42m left` | プロンプトキャッシュの残り時間（切れると`Cache COLD`） |
 
 Claude Codeから値が渡されない項目は表示しません。`Cache`にはClaude Code 2.1.251以降が必要です。
 

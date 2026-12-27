@@ -1,4 +1,5 @@
-//! Layout and formatting. Labels, colors and number formats follow ccstatusline.
+//! Layout and formatting. Percentages are always the share already used, and
+//! times are always what is left.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -34,7 +35,7 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
 
     let mut first = git_segments(cwd);
     first.extend(model_segment(data));
-    first.extend(context_segments(&data["context_window"], || {
+    first.extend(context_segment(&data["context_window"], || {
         Compaction::load(cwd)
     }));
 
@@ -52,14 +53,15 @@ pub fn status_line(data: &Value, now: f64, columns: Option<usize>) -> String {
 }
 
 fn git_segments(cwd: &Path) -> Vec<Segment> {
-    let (worktree, branch) = match git::read(cwd) {
-        Some(info) => (info.worktree, info.branch),
-        None => ("no git".to_owned(), "no git".to_owned()),
+    let Some(info) = git::read(cwd) else {
+        return vec![(MAGENTA, "⎇ no git".to_owned())];
     };
-    vec![
-        (BLUE, format!("\u{16830} {worktree}")),
-        (MAGENTA, format!("⎇ {branch}")),
-    ]
+    let mut segments = Vec::with_capacity(5);
+    if let Some(worktree) = info.worktree {
+        segments.push((BLUE, format!("\u{16830} {worktree}")));
+    }
+    segments.push((MAGENTA, format!("⎇ {}", info.branch)));
+    segments
 }
 
 fn model_segment(data: &Value) -> Option<Segment> {
@@ -77,32 +79,30 @@ fn model_segment(data: &Value) -> Option<Segment> {
     Some((CYAN, text))
 }
 
-fn context_segments(window: &Value, compaction: impl FnOnce() -> Compaction) -> Vec<Segment> {
-    let Some(tokens) = context::tokens(window) else {
-        return Vec::new();
-    };
+fn context_segment(window: &Value, compaction: impl FnOnce() -> Compaction) -> Option<Segment> {
+    let tokens = context::tokens(window)?;
     let percent = context::usable_percent(tokens, window, &compaction());
-    vec![
-        (CYAN, format!("Ctx(u) Used: {}%", one_decimal(percent))),
-        (GRAY, format!("Ctx: {}", token_count(tokens))),
-    ]
+    let text = format!("Ctx {} ({})", used(percent), token_count(tokens));
+    Some((CYAN, text))
 }
 
 fn limit_segments(limits: &Value, now: f64) -> Vec<Segment> {
     let windows = [
-        ("five_hour", "5h", "Reset", BRIGHT_MAGENTA),
-        ("seven_day", "Weekly", "Weekly Reset", BRIGHT_BLUE),
+        ("five_hour", "5h", BRIGHT_MAGENTA),
+        ("seven_day", "7d", BRIGHT_BLUE),
     ];
-    let mut segments = Vec::with_capacity(5);
-    for (key, usage_label, reset_label, color) in windows {
+    let mut segments = Vec::with_capacity(3);
+    for (key, label, color) in windows {
         let window = &limits[key];
-        if let Some(used) = window["used_percentage"].as_f64() {
-            let used = one_decimal(used.clamp(0.0, 100.0));
-            segments.push((color, format!("{usage_label}: {used}%")));
+        let mut text = label.to_owned();
+        if let Some(percent) = window["used_percentage"].as_f64() {
+            let _ = write!(text, " {}", used(percent));
         }
         if let Some(resets_at) = window["resets_at"].as_f64() {
-            let left = duration(resets_at - now);
-            segments.push((color, format!("{reset_label}: {left}")));
+            let _ = write!(text, " ↻{}", duration(resets_at - now));
+        }
+        if text != label {
+            segments.push((color, text));
         }
     }
     segments
@@ -110,54 +110,44 @@ fn limit_segments(limits: &Value, now: f64) -> Vec<Segment> {
 
 fn cache_segment(cache: &Value, now: f64) -> Option<Segment> {
     let left = cache["expires_at"].as_f64()? - now;
-    let text = if left <= 0.0 {
-        "COLD".to_owned()
-    } else if left < 60.0 {
-        "<1m".to_owned()
+    let text = if left > 0.0 {
+        format!("Cache {} left", duration(left))
     } else {
-        duration(left)
+        "Cache COLD".to_owned()
     };
-    Some((BRIGHT_CYAN, format!("Cache: {text}")))
+    Some((BRIGHT_CYAN, text))
 }
 
-/// Rounds halves up like JavaScript's `toFixed`, where Rust rounds to even.
-fn one_decimal(value: f64) -> String {
-    // Only x.25 and x.75 are exact ties in binary floating point.
-    let is_tie = (value * 4.0) % 2.0 == 1.0;
-    let value = if is_tie {
-        (value * 10.0).ceil() / 10.0
-    } else {
-        value
-    };
-    format!("{value:.1}")
+fn used(percent: f64) -> String {
+    format!("{}% used", percent.clamp(0.0, 100.0).round())
 }
 
 fn token_count(tokens: f64) -> String {
-    // 999,950 and up would round to "1000.0k".
-    if tokens >= 999_950.0 {
-        format!("{}M", one_decimal(tokens / 1e6))
+    // 999,500 and up would round to "1000k".
+    if tokens >= 999_500.0 {
+        format!("{:.1}M", tokens / 1e6)
     } else if tokens >= 1000.0 {
-        format!("{}k", one_decimal(tokens / 1e3))
+        format!("{}k", (tokens / 1e3).round())
     } else {
-        format!("{tokens:.0}")
+        format!("{}", tokens.round())
     }
 }
 
+/// The two largest units: `3d11h`, `2h30m`, `42m`.
 fn duration(seconds: f64) -> String {
     let minutes = (seconds.max(0.0) / 60.0) as u64;
-    let parts = [
-        (minutes / 1440, "d"),
-        (minutes / 60 % 24, "hr"),
-        (minutes % 60, "m"),
-    ];
-    let mut out = String::new();
-    for (value, unit) in parts {
-        if value > 0 {
-            let space = if out.is_empty() { "" } else { " " };
-            let _ = write!(out, "{space}{value}{unit}");
-        }
+    let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    let (large, small) = match (days, hours) {
+        (0, 0) if mins == 0 => return "<1m".to_owned(),
+        (0, 0) => return format!("{mins}m"),
+        (0, _) => ((hours, "h"), (mins, "m")),
+        _ => ((days, "d"), (hours, "h")),
+    };
+    let mut out = format!("{}{}", large.0, large.1);
+    if small.0 > 0 {
+        let _ = write!(out, "{}{}", small.0, small.1);
     }
-    if out.is_empty() { "0m".to_owned() } else { out }
+    out
 }
 
 fn write_line(out: &mut String, segments: &[Segment], width: Option<usize>) {
@@ -239,9 +229,7 @@ mod tests {
         let out = plain(&status_line(&sample(), NOW, None));
         assert_eq!(
             out.lines().nth(1),
-            Some(
-                "5h: 23.5% | Reset: 2hr 30m | Weekly: 41.2% | Weekly Reset: 3d 11hr 20m | Cache: 42m"
-            )
+            Some("5h 24% used ↻2h30m | 7d 41% used ↻3d11h | Cache 42m left")
         );
     }
 
@@ -257,7 +245,7 @@ mod tests {
     fn missing_data_drops_segments() {
         let data = json!({"cwd": "/nonexistent-mkccstatus", "rate_limits": null});
         let out = plain(&status_line(&data, NOW, None));
-        assert_eq!(out, "\u{16830} no git | ⎇ no git\n");
+        assert_eq!(out, "⎇ no git\n");
         assert!(!status_line(&Value::Null, NOW, None).is_empty());
     }
 
@@ -268,31 +256,49 @@ mod tests {
                 .unwrap()
                 .1
         };
-        assert_eq!(text(3600.0), "Cache: 1hr");
-        assert_eq!(text(59.0), "Cache: <1m");
-        assert_eq!(text(0.0), "Cache: COLD");
+        assert_eq!(text(3600.0), "Cache 1h left");
+        assert_eq!(text(59.0), "Cache <1m left");
+        assert_eq!(text(0.0), "Cache COLD");
         assert_eq!(cache_segment(&json!({"expires_at": null}), NOW), None);
     }
 
     #[test]
-    fn numbers() {
-        assert_eq!(one_decimal(0.25), "0.3");
-        assert_eq!(one_decimal(0.75), "0.8");
-        assert_eq!(one_decimal(0.15), "0.1");
-        assert_eq!(one_decimal(100.0), "100.0");
+    fn context_combines_percentage_and_tokens() {
+        let segment = context_segment(&sample()["context_window"], Compaction::default);
+        assert_eq!(segment.unwrap().1, "Ctx 53% used (84k)");
+        assert_eq!(context_segment(&Value::Null, Compaction::default), None);
+    }
+
+    #[test]
+    fn limits_show_whichever_half_is_known() {
+        let limits = json!({
+            "five_hour": {"used_percentage": 10},
+            "seven_day": {"resets_at": NOW + 60.0}
+        });
+        let texts: Vec<_> = limit_segments(&limits, NOW)
+            .into_iter()
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(texts, ["5h 10% used", "7d ↻1m"]);
+    }
+
+    #[test]
+    fn token_counts() {
         assert_eq!(token_count(0.0), "0");
         assert_eq!(token_count(999.0), "999");
-        assert_eq!(token_count(1000.0), "1.0k");
-        assert_eq!(token_count(999_949.0), "999.9k");
-        assert_eq!(token_count(999_950.0), "1.0M");
+        assert_eq!(token_count(1000.0), "1k");
+        assert_eq!(token_count(999_499.0), "999k");
+        assert_eq!(token_count(999_500.0), "1.0M");
     }
 
     #[test]
     fn durations() {
-        assert_eq!(duration(-5.0), "0m");
-        assert_eq!(duration(59.0), "0m");
-        assert_eq!(duration(3600.0), "1hr");
-        assert_eq!(duration(86_460.0), "1d 1m");
+        assert_eq!(duration(-5.0), "<1m");
+        assert_eq!(duration(59.0), "<1m");
+        assert_eq!(duration(3600.0), "1h");
+        assert_eq!(duration(9000.0), "2h30m");
+        assert_eq!(duration(86_460.0), "1d");
+        assert_eq!(duration(300_000.0), "3d11h");
     }
 
     #[test]

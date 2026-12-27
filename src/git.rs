@@ -6,7 +6,8 @@ use std::process::Command;
 
 #[derive(Debug, PartialEq)]
 pub struct GitInfo {
-    pub worktree: String,
+    /// Name of the linked worktree, or `None` in the main working tree.
+    pub worktree: Option<String>,
     pub branch: String,
 }
 
@@ -34,15 +35,12 @@ fn find_git_dir(cwd: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The directory name under `worktrees/` for a linked worktree, else `main`.
-fn worktree_name(git_dir: &Path) -> String {
+fn worktree_name(git_dir: &Path) -> Option<String> {
     // Only linked worktrees have `commondir`; submodules do not.
-    if git_dir.join("commondir").exists()
-        && let Some(name) = git_dir.file_name()
-    {
-        return name.to_string_lossy().into_owned();
+    if !git_dir.join("commondir").exists() {
+        return None;
     }
-    "main".to_owned()
+    Some(git_dir.file_name()?.to_string_lossy().into_owned())
 }
 
 fn branch_name(head: &str, cwd: &Path) -> Option<String> {
@@ -93,7 +91,7 @@ mod tests {
             fs::write(path, content).unwrap();
         }
 
-        fn read(&self, cwd: &str) -> Option<(String, String)> {
+        fn read(&self, cwd: &str) -> Option<(Option<String>, String)> {
             read(&self.0.join(cwd)).map(|g| (g.worktree, g.branch))
         }
     }
@@ -104,8 +102,8 @@ mod tests {
         }
     }
 
-    fn info(worktree: &str, branch: &str) -> Option<(String, String)> {
-        Some((worktree.to_owned(), branch.to_owned()))
+    fn info(worktree: Option<&str>, branch: &str) -> Option<(Option<String>, String)> {
+        Some((worktree.map(str::to_owned), branch.to_owned()))
     }
 
     #[test]
@@ -113,14 +111,14 @@ mod tests {
         let t = TempDir::new();
         t.write("repo/.git/HEAD", "ref: refs/heads/feature/x\n");
         t.write("repo/src/deep/file", "");
-        assert_eq!(t.read("repo/src/deep"), info("main", "feature/x"));
+        assert_eq!(t.read("repo/src/deep"), info(None, "feature/x"));
     }
 
     #[test]
     fn detached_head_shows_short_sha() {
         let t = TempDir::new();
         t.write(".git/HEAD", "38781f8a00000000000000000000000000000000\n");
-        assert_eq!(t.read(""), info("main", "(38781f8)"));
+        assert_eq!(t.read(""), info(None, "(38781f8)"));
     }
 
     #[test]
@@ -129,7 +127,7 @@ mod tests {
         t.write("repo/.git/worktrees/wt/HEAD", "ref: refs/heads/topic\n");
         t.write("repo/.git/worktrees/wt/commondir", "../..\n");
         t.write("wt/.git", "gitdir: ../repo/.git/worktrees/wt\n");
-        assert_eq!(t.read("wt"), info("wt", "topic"));
+        assert_eq!(t.read("wt"), info(Some("wt"), "topic"));
     }
 
     #[test]
@@ -137,7 +135,7 @@ mod tests {
         let t = TempDir::new();
         t.write("repo/.git/modules/sub/HEAD", "ref: refs/heads/main\n");
         t.write("repo/sub/.git", "gitdir: ../.git/modules/sub\n");
-        assert_eq!(t.read("repo/sub"), info("main", "main"));
+        assert_eq!(t.read("repo/sub"), info(None, "main"));
     }
 
     #[test]
