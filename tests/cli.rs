@@ -28,10 +28,20 @@ fn help_lists_the_options() {
 }
 
 #[test]
+fn completion_prints_the_zsh_script() {
+    let out = run(&["completion", "zsh"]);
+    assert!(out.status.success());
+    let script = String::from_utf8(out.stdout).unwrap();
+    assert!(script.starts_with("#compdef mkccstatus\n"));
+}
+
+#[test]
 fn unknown_arguments_fail() {
-    let out = run(&["--verison"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+    for args in [&["--verison"][..], &["completion"], &["completion", "fish"]] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
 }
 
 #[test]

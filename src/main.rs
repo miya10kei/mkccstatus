@@ -16,19 +16,32 @@ Reads the session JSON from stdin and prints one line. Set it as the
 statusLine command in Claude Code's settings.json.
 
 Usage: mkccstatus [OPTIONS]
+       mkccstatus completion zsh
+
+Commands:
+  completion zsh  Print the zsh completion script
 
 Options:
   -h, --help     Print help
   -V, --version  Print version";
 
+const ZSH_COMPLETION: &str = include_str!("../completions/_mkccstatus");
+
 fn main() -> ExitCode {
     // Without this check, a run by hand would sit waiting for stdin.
-    if let Some(arg) = std::env::args_os().nth(1) {
-        return match arg.to_str() {
-            Some("-V" | "--version") => print(VERSION),
-            Some("-h" | "--help") => print(HELP),
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if !args.is_empty() {
+        let args: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+        let args: Vec<_> = args.iter().map(AsRef::as_ref).collect();
+        return match args[..] {
+            ["-V" | "--version", ..] => print(VERSION),
+            ["-h" | "--help", ..] => print(HELP),
+            ["completion", "zsh"] => print(ZSH_COMPLETION.trim_end()),
             _ => {
-                eprintln!("mkccstatus: unknown argument {arg:?}, see --help");
+                eprintln!(
+                    "mkccstatus: unknown arguments '{}', see --help",
+                    args.join(" ")
+                );
                 ExitCode::from(2)
             }
         };

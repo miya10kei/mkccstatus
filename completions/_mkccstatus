@@ -1,0 +1,16 @@
+#compdef mkccstatus
+
+_mkccstatus() {
+  _arguments \
+    '(- *)'{-h,--help}'[Print help]' \
+    '(- *)'{-V,--version}'[Print version]' \
+    '1:command:((completion\:"Print a shell completion script"))' \
+    '2:shell:(zsh)'
+}
+
+# Autoloaded from fpath, this file is the function body; otherwise it is sourced.
+if [ "$funcstack[1]" = "_mkccstatus" ]; then
+  _mkccstatus "$@"
+else
+  compdef _mkccstatus mkccstatus
+fi

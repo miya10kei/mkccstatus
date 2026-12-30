@@ -57,6 +57,14 @@ Rustがあれば、`cargo install --git https://github.com/miya10kei/mkccstatus`
 
 miseのshim（`~/.local/share/mise/shims/mkccstatus`）でも動きますが、実行のたびにmiseが起動します。手元の計測では、直接指定が0.5ms、0.6MBなのに対し、shim経由は11ms、34MBでした。
 
+### zshの補完
+
+`.zshrc`の`compinit`より後に追加します。
+
+```sh
+eval "$(mkccstatus completion zsh)"
+```
+
 ## 軽さのための方針
 
 - 通信、キャッシュファイル、常駐プロセス、会話ログの読み取りはありません。
